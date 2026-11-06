@@ -33,9 +33,6 @@ class RootEncoderBroadcaster(
 
         /** Longer than RtmpClient needs to report failure: its socket timeout is 5 s per step. */
         const val ATTEMPT_TIMEOUT_MS = 15_000L
-
-        /** Only draws when the camera has sent no frame for a tick, as ScreenService does. */
-        const val FROZEN_FRAME_FPS = 15
     }
 
     override var listener: BroadcastListener? = null
@@ -87,10 +84,6 @@ class RootEncoderBroadcaster(
         // StreamSession decides when to give up. RtmpClient.reConnect uses up this budget and
         // only a full disconnect restores it, so a smaller number would run out on a long stream.
         getStreamClient().setReTries(Int.MAX_VALUE)
-        // With the camera gone, frozen frames keep video keyframes coming. The server cuts its HLS
-        // segments on those, so without them viewers would lose the sound too. Set before the GL
-        // thread starts, because ForceRenderer reads it only then.
-        getGlInterface().setForceRender(true, FROZEN_FRAME_FPS)
     }
 
     private val cameraRecovery: CameraRecovery = CameraRecovery(

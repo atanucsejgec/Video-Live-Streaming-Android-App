@@ -17,6 +17,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import com.ctpl.livestreamer.BuildConfig
+import com.ctpl.livestreamer.MainActivity
 import com.ctpl.livestreamer.R
 import com.ctpl.livestreamer.api.StreamOrientation
 import com.ctpl.livestreamer.api.StreamerApi
@@ -44,7 +45,6 @@ class StreamingService : Service() {
         const val EXTRA_CONFIRM_END = "confirm_end"
 
         private const val TAG = "StreamingService"
-        private const val MAIN_ACTIVITY = "com.ctpl.livestreamer.MainActivity"
         private const val CHANNEL_ID = "live"
         private const val NOTIFICATION_ID = 1
         private const val REQUEST_OPEN_APP = 0
@@ -83,6 +83,13 @@ class StreamingService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "livestreamer:streaming")
             .apply { setReferenceCounted(false) }
     }
+
+    /**
+     * The shape the current or last stream was started in, so a reopened screen can lock to it.
+     * Null until the first Go Live. Only meaningful while the session is running.
+     */
+    var streamOrientation: StreamOrientation? = null
+        private set
 
     private var inForeground = false
     private var started = false
@@ -127,6 +134,7 @@ class StreamingService : Service() {
     fun goLive(name: String, title: String, orientation: StreamOrientation) {
         if (session.state.value != SessionState.Idle) return
         if (hasCapturePermissions() && enterForeground()) {
+            streamOrientation = orientation
             session.goLive(name, title, orientation)
         } else {
             session.failToStart()
@@ -237,8 +245,7 @@ class StreamingService : Service() {
 
     /** The request codes differ because PendingIntents that differ only in extras would merge. */
     private fun activityIntent(requestCode: Int, confirmEnd: Boolean): PendingIntent {
-        val intent = Intent()
-            .setClassName(packageName, MAIN_ACTIVITY)
+        val intent = Intent(this, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         if (confirmEnd) intent.putExtra(EXTRA_CONFIRM_END, true)
         return PendingIntent.getActivity(

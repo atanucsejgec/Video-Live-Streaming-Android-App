@@ -3,7 +3,8 @@
 # checks the HLS that `web` serves over HTTP. Exits non-zero on any failure.
 # Needs docker, ffmpeg, ffprobe and curl on the host. Ports come from HTTP_PORT
 # and RTMP_PORT. It only touches the `live-streaming` Compose project, whose
-# containers and volumes it removes when it finishes.
+# containers and volumes it removes when it finishes. Never run it on the VPS: it
+# deletes the project's volumes.
 set -u
 
 DEPLOY_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,15 +41,38 @@ cleanup() {
   docker compose down -v --remove-orphans >/dev/null 2>&1
 }
 
-# publish <WxH> <id>: sends a 30 fps, H.264 + AAC test source with a keyframe every 2 s.
+# Publishing needs a stream made through the API. These make the URLs it hands back
+# point at the local test ports.
+export PUBLIC_HTTP_URL="$BASE"
+export PUBLIC_RTMP_URL="$RTMP"
+
+json_field() { python3 -I -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+
+# new_stream: creates a stream through the API, sets CUR_ID and CUR_URL.
+new_stream() {
+  local body
+  body=$(curl -fsS --max-time 5 -X POST -H 'Content-Type: application/json' \
+    -d '{"name":"Test","title":"Video chain","orientation":"landscape"}' "$BASE/v1/streams") || return 1
+  CUR_ID=$(echo "$body" | json_field id)
+  CUR_URL=$(echo "$body" | json_field rtmp_url)
+}
+
+# publish <WxH> [rtmp url]: sends a 30 fps, H.264 + AAC test source with a keyframe
+# every 2 s. Without a URL it creates a new stream and sets CUR_ID and CUR_URL.
 publish() {
+  if [ -n "${2:-}" ]; then
+    CUR_URL=$2
+  elif ! new_stream; then
+    fail "could not create a stream through the API"
+    return 1
+  fi
   ffmpeg -nostdin -loglevel error \
     -re -f lavfi -i "testsrc2=size=$1:rate=30" \
     -re -f lavfi -i "sine=frequency=440:sample_rate=48000" \
     -c:v libx264 -preset veryfast -pix_fmt yuv420p -b:v 2500k -maxrate 2500k -bufsize 5000k \
     -g 60 -keyint_min 60 -sc_threshold 0 \
     -c:a aac -b:a 128k \
-    -f flv "$RTMP/live/$2_testtoken" &
+    -f flv "$CUR_URL" &
   publisher=$!
 }
 
@@ -177,7 +201,7 @@ check_reconnect() {
 
   stop_publisher
   sleep 5
-  publish "$size" "$id"
+  publish "$size" "$CUR_URL"
 
   for label in "$@"; do
     if wait_for "$TIMEOUT" variant_recovered "/hls/$id/$label/index.m3u8" "${before[$label]}"; then
@@ -200,28 +224,29 @@ if ! docker compose up -d --build --quiet-pull >"$WORK/up.log" 2>&1; then
   exit 1
 fi
 
-caddy_answers() { curl -s -o /dev/null --max-time 2 "$BASE/hls/"; }
-if ! wait_for 30 caddy_answers; then
-  fail "web did not answer on port $HTTP_PORT"
+api_answers() { curl -fs -o /dev/null --max-time 2 "$BASE/health"; }
+if ! wait_for 30 api_answers; then
+  fail "api did not answer through web on port $HTTP_PORT"
   exit 1
 fi
 
 # Landscape covers variants, cache header, alignment and reconnect on one stream.
-publish 1280x720 landscape
-check_variants landscape landscape 720p:1280x720 480p:854x480 360p:640x360
-check_cache_header landscape
-check_alignment alignment landscape 720p 480p 360p
-check_reconnect landscape 1280x720 720p 480p 360p
-check_alignment "alignment after reconnect" landscape 720p 480p 360p
+publish 1280x720
+landscape=$CUR_ID
+check_variants landscape "$landscape" 720p:1280x720 480p:854x480 360p:640x360
+check_cache_header "$landscape"
+check_alignment alignment "$landscape" 720p 480p 360p
+check_reconnect "$landscape" 1280x720 720p 480p 360p
+check_alignment "alignment after reconnect" "$landscape" 720p 480p 360p
 stop_publisher
 
-publish 720x1280 portrait
-check_variants portrait portrait 720p:720x1280 480p:480x854 360p:360x640
+publish 720x1280
+check_variants portrait "$CUR_ID" 720p:720x1280 480p:480x854 360p:360x640
 stop_publisher
 
-publish 640x360 small
-check_variants "below 720p" small 360p:640x360
-if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/hls/small/480p/index.m3u8")" = 404 ]; then
+publish 640x360
+check_variants "below 720p" "$CUR_ID" 360p:640x360
+if [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$BASE/hls/$CUR_ID/480p/index.m3u8")" = 404 ]; then
   pass "below 720p: no upscaled 480p rung"
 else
   fail "below 720p: an upscaled 480p rung exists"

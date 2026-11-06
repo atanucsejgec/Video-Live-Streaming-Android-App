@@ -1,5 +1,18 @@
 # Only RTMP ingest is on. FFmpeg writes the HLS, started by the hooks below.
-# Auth is the shipped internal default for now.
+# Every publish and read is checked by the API. MediaMTX's own API (used by the
+# API container for restart recovery) and metrics are exempt, or that call would
+# be refused too.
+authMethod: http
+authHTTPAddress: http://api:3000/internal/media/auth
+authHTTPExclude:
+  - action: api
+  - action: metrics
+  - action: pprof
+
+# Reachable only inside the Compose network; Compose does not publish this port.
+api: true
+apiAddress: :9997
+
 rtmp: true
 rtsp: false
 hls: false

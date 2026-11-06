@@ -15,6 +15,18 @@ services:
     volumes:
       - hls:/hls
 
+  api:
+    build: ../api
+    restart: unless-stopped
+    environment:
+      BIND_ADDR: "0.0.0.0:3000"
+      PUBLIC_HTTP_URL: "${PUBLIC_HTTP_URL:-http://localhost:8080}"
+      PUBLIC_RTMP_URL: "${PUBLIC_RTMP_URL:-rtmp://localhost:1935}"
+      HLS_ROOT: /hls
+      MEDIAMTX_API_URL: http://media:9997
+    volumes:
+      - hls:/hls
+
   web:
     image: caddy:2-alpine
     restart: unless-stopped

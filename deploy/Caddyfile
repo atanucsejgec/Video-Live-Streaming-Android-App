@@ -7,6 +7,8 @@
 	handle /hls/* {
 		@playlist path *.m3u8
 		header @playlist Cache-Control "no-store"
+		@segment path *.ts
+		header @segment Content-Type "video/mp2t"
 		root * /srv
 		file_server
 	}

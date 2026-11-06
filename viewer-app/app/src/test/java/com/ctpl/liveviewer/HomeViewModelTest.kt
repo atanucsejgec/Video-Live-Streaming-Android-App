@@ -83,9 +83,32 @@ class HomeViewModelTest {
         val vm = vm(); vm.start(); runCurrent()
         api.streams = offline
         advanceTimeBy(5_001)
-        assertEquals(HomeState.Streams(listOf(summary("a"), summary("b"))), vm.state.value)
+        assertEquals(HomeState.Streams(listOf(summary("a"), summary("b")), offline = true), vm.state.value)
         api.streams = { listOf(summary("c"), summary("d")) }
         advanceTimeBy(5_000)
         assertEquals(HomeState.Streams(listOf(summary("c"), summary("d"))), vm.state.value)
+    }
+
+    @Test fun bannerShowsWhileOfflineAfterList_andClearsOnNextSuccess() = runTest {
+        api.streams = { listOf(summary("a"), summary("b")) }
+        val vm = vm(); vm.start(); runCurrent()
+        assertEquals(false, (vm.state.value as HomeState.Streams).offline)
+        api.streams = offline
+        advanceTimeBy(5_001)
+        assertEquals(true, (vm.state.value as HomeState.Streams).offline)
+        api.streams = { listOf(summary("a"), summary("b")) }
+        advanceTimeBy(5_000)
+        assertEquals(false, (vm.state.value as HomeState.Streams).offline)
+    }
+
+    @Test fun failureAfterSuccessfulEmptyLoad_isUnreachable_thenRecovers() = runTest {
+        val vm = vm(); vm.start(); runCurrent()
+        assertEquals(HomeState.Empty, vm.state.value)
+        api.streams = offline
+        advanceTimeBy(5_001)
+        assertEquals(HomeState.Unreachable, vm.state.value)
+        api.streams = { emptyList() }
+        advanceTimeBy(5_000)
+        assertEquals(HomeState.Empty, vm.state.value)
     }
 }

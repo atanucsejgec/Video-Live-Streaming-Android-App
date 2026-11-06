@@ -13,7 +13,8 @@ import kotlinx.coroutines.launch
 sealed interface HomeState {
     data object Loading : HomeState
     data object Empty : HomeState
-    data class Streams(val streams: List<StreamSummary>) : HomeState
+    /** [offline] is set when the latest poll failed; the list shown is the last one that loaded. */
+    data class Streams(val streams: List<StreamSummary>, val offline: Boolean = false) : HomeState
     data object Unreachable : HomeState
 }
 
@@ -62,8 +63,10 @@ class HomeViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Keep the last list on a later failure; only a first load that fails is unreachable.
-            if (!firstLoadDone) _state.value = HomeState.Unreachable
+            // A list stays on screen, marked offline. With nothing to show, "no streams" would be
+            // a claim we can no longer make, so it becomes unreachable.
+            val current = _state.value
+            _state.value = if (current is HomeState.Streams) current.copy(offline = true) else HomeState.Unreachable
         }
     }
 }

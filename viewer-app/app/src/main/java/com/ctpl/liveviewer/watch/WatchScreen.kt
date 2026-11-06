@@ -24,6 +24,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -72,6 +73,9 @@ private data class Quality(val options: List<QualityOption>, val selected: Int?)
 @Composable
 private fun WatchContent(viewModel: WatchViewModel, stream: StreamSummary) {
     val hlsUrl = remember { stream.hlsUrl }
+    val unreachable by viewModel.unreachable.collectAsState()
+    val reconnecting = stream.status == "reconnecting"
+    val reconnectingNow by rememberUpdatedState(reconnecting)
     var player by remember { mutableStateOf<ExoPlayer?>(null) }
     var loading by remember { mutableStateOf(true) }
     var quality by remember { mutableStateOf(Quality(qualityOptions(emptyList()), null)) }
@@ -91,6 +95,7 @@ private fun WatchContent(viewModel: WatchViewModel, stream: StreamSummary) {
         val live = createPlayer(
             context = (activity ?: error("no activity")),
             hlsUrl = hlsUrl,
+            isReconnecting = { reconnectingNow },
             onLoading = { loading = it },
             onTracks = { tracks, params ->
                 trackRefs.clear()
@@ -132,11 +137,25 @@ private fun WatchContent(viewModel: WatchViewModel, stream: StreamSummary) {
             update = { it.player = player },
             onRelease = { it.player = null },
         )
-        if (loading) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+        if (loading || reconnecting) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+
+        if (unreachable) {
+            Text(
+                "Can't reach the server. Trying again…",
+                color = Color.White,
+                fontSize = 15.sp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(top = 72.dp)
+                    .background(Scrim, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
 
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                LiveBadge()
+                // Old video that is still on screen during a reconnect or a stall is not live.
+                if (!reconnecting && !loading) LiveBadge()
                 Pill("👁 ${stream.viewerCount}", Modifier.padding(start = 8.dp))
                 Box(Modifier.weight(1f))
                 Pill("Quality", Modifier.clickable { sheetOpen = true })
@@ -149,7 +168,7 @@ private fun WatchContent(viewModel: WatchViewModel, stream: StreamSummary) {
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (stream.status == "reconnecting") {
+                if (reconnecting) {
                     Text("Streamer is reconnecting…", color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
                 }
                 Text(stream.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -198,23 +217,32 @@ private fun applyQuality(player: ExoPlayer, option: QualityOption, refs: List<Pa
 private fun createPlayer(
     context: android.content.Context,
     hlsUrl: String,
+    isReconnecting: () -> Boolean,
     onLoading: (Boolean) -> Unit,
     onTracks: (Tracks, androidx.media3.common.TrackSelectionParameters) -> Unit,
 ): LivePlayer {
     val exo = ExoPlayer.Builder(context).build()
     val handler = Handler(Looper.getMainLooper())
-    val retry = Runnable {
+    // prepare() does nothing unless the player is idle, so stop first: that rebuilds the source
+    // and reads the playlist again.
+    fun restart() {
+        exo.stop()
         exo.seekToDefaultPosition()
         exo.prepare()
+    }
+    lateinit var retry: Runnable
+    retry = Runnable {
+        // While the streamer is reconnecting the playlist is stale, and starting over would
+        // replay its last seconds. Keep the spinner up and look again once the server says live.
+        if (isReconnecting()) handler.postDelayed(retry, RETRY_DELAY_MS) else restart()
     }
     exo.addListener(object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) handler.removeCallbacks(retry)
             if (playbackState == Player.STATE_ENDED) {
-                // A live stream does not really end for the player: the server writes an end marker
-                // while the streamer is reconnecting. This screen drops the player when the server
-                // says the stream has ended, so until then look again every few seconds. The old
-                // segments in the playlist may play once more before the new ones arrive.
+                // The server leaves the playlist open, so a live stream should not end for the
+                // player. If it does, start over every few seconds until this screen sees the
+                // server say the stream has ended and drops the player.
                 handler.removeCallbacks(retry)
                 handler.postDelayed(retry, RETRY_DELAY_MS)
             }
@@ -229,8 +257,7 @@ private fun createPlayer(
             Log.w(TAG, "Playback error ${error.errorCodeName}", error)
             if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
                 // The playlist moved past where we were, for example after the streamer reconnected.
-                exo.seekToDefaultPosition()
-                exo.prepare()
+                restart()
             } else {
                 // Keep trying until the screen sees the stream has ended and drops this player.
                 handler.removeCallbacks(retry)

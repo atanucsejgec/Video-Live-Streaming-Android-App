@@ -2,7 +2,8 @@
 # Proves the video chain end to end: publishes FFmpeg test sources over RTMP and
 # checks the HLS that `web` serves over HTTP. Exits non-zero on any failure.
 # Needs docker, ffmpeg, ffprobe and curl on the host. Ports come from HTTP_PORT
-# and RTMP_PORT. It only touches the `live-streaming` Compose project, whose
+# and RTMP_PORT; the Compose project comes from COMPOSE_PROJECT_NAME (default
+# `live-streaming`). It only touches that project, whose
 # containers and volumes it removes when it finishes. Never run it on the VPS: it
 # deletes the project's volumes.
 set -u
@@ -201,6 +202,14 @@ check_reconnect() {
 
   stop_publisher
   sleep 5
+  # A dropped publisher must not end the playlist: players would replay old segments.
+  for label in "$@"; do
+    if get "/hls/$id/$label/index.m3u8" | grep -q '^#EXT-X-ENDLIST'; then
+      fail "reconnect: $label playlist has EXT-X-ENDLIST after the publisher was killed"
+    else
+      pass "reconnect: $label playlist has no EXT-X-ENDLIST after the publisher was killed"
+    fi
+  done
   publish "$size" "$CUR_URL"
 
   for label in "$@"; do

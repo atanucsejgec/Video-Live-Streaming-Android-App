@@ -28,6 +28,11 @@ class WatchViewModel(
     private val _state = MutableStateFlow<WatchState>(WatchState.Watching(initial))
     val state: StateFlow<WatchState> = _state
 
+    private val _unreachable = MutableStateFlow(false)
+    /** True after two polls in a row failed, so a dead connection is not shown as a live stream. */
+    val unreachable: StateFlow<Boolean> = _unreachable
+
+    private var failedPolls = 0
     private var pollJob: Job? = null
     private var heartbeatJob: Job? = null
 
@@ -57,6 +62,8 @@ class WatchViewModel(
     private suspend fun poll() {
         try {
             val stream = api.getStream(streamId)
+            failedPolls = 0
+            _unreachable.value = false
             _state.value = if (stream == null || stream.status == "ended") {
                 WatchState.Ended
             } else {
@@ -65,7 +72,9 @@ class WatchViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // A network error says nothing about the stream; keep watching.
+            // A network error says nothing about the stream, so keep watching, but say so if it lasts.
+            failedPolls++
+            if (failedPolls >= 2) _unreachable.value = true
         }
     }
 

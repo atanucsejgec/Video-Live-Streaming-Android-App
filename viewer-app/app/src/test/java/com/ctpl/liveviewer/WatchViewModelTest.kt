@@ -76,4 +76,18 @@ class WatchViewModelTest {
         val vm = vm(); vm.start(); runCurrent()
         assertEquals(WatchState.Watching(summary("a", viewers = 4)), vm.state.value)
     }
+
+    @Test fun twoFailedPollsInARow_setUnreachable_andOneSuccessClearsIt() = runTest {
+        val vm = vm(); vm.start(); runCurrent()
+        assertEquals(false, vm.unreachable.value)
+        api.stream = offline
+        advanceTimeBy(5_001)
+        assertEquals(false, vm.unreachable.value)
+        advanceTimeBy(5_000)
+        assertEquals(true, vm.unreachable.value)
+        assertEquals(WatchState.Watching(summary("a")), vm.state.value)
+        api.stream = { summary("a") }
+        advanceTimeBy(5_000)
+        assertEquals(false, vm.unreachable.value)
+    }
 }

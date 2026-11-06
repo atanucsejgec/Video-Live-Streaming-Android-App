@@ -53,7 +53,7 @@ fun HomeScreen(viewModel: HomeViewModel, onOpen: (StreamSummary) -> Unit) {
                 "This screen will update when someone goes live",
             )
             HomeState.Unreachable -> Message("Can't reach the server. Trying again…", null)
-            is HomeState.Streams -> StreamList(s.streams, onOpen)
+            is HomeState.Streams -> StreamList(s.streams, s.offline, onOpen)
         }
     }
 }
@@ -73,13 +73,18 @@ private fun BoxScope.Message(title: String, hint: String?) {
 }
 
 @Composable
-private fun StreamList(streams: List<StreamSummary>, onOpen: (StreamSummary) -> Unit) {
+private fun StreamList(streams: List<StreamSummary>, offline: Boolean, onOpen: (StreamSummary) -> Unit) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
             Text("Live now", fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.padding(bottom = 4.dp))
+        }
+        if (offline) {
+            item {
+                Text("Can't reach the server. Trying again…", fontSize = 13.sp, color = Color.Gray)
+            }
         }
         items(streams, key = { it.id }) { stream -> StreamCard(stream, onOpen) }
     }

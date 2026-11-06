@@ -118,9 +118,11 @@ while [ "$n" -le "$RUNG_COUNT" ]; do
   n=$((n + 1))
 done
 
+# omit_endlist: when the publisher drops, the playlist must not claim the stream is over,
+# or players treat it as finished video and replay its old segments.
 exec ffmpeg "$@" -c:a copy \
   -f hls -hls_time 2 -hls_list_size 6 -hls_delete_threshold 2 \
   -hls_start_number_source epoch \
-  -hls_flags delete_segments+append_list+discont_start+independent_segments+temp_file \
+  -hls_flags delete_segments+append_list+discont_start+independent_segments+temp_file+omit_endlist \
   -hls_segment_filename "$DIR/%v/seg_%d.ts" \
   -var_stream_map "${STREAM_MAP# }" "$DIR/%v/index.m3u8"

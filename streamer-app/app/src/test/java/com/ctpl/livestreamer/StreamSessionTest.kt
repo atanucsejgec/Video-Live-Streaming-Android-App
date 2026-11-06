@@ -1,0 +1,230 @@
+package com.ctpl.livestreamer
+
+import com.ctpl.livestreamer.api.ApiException
+import com.ctpl.livestreamer.api.CreatedStream
+import com.ctpl.livestreamer.api.StreamOrientation
+import com.ctpl.livestreamer.api.StreamStatus
+import com.ctpl.livestreamer.api.StreamerApi
+import com.ctpl.livestreamer.session.EndReason
+import com.ctpl.livestreamer.session.SessionState
+import com.ctpl.livestreamer.session.StreamSession
+import com.ctpl.livestreamer.stream.BroadcastListener
+import com.ctpl.livestreamer.stream.Broadcaster
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FakeBroadcaster : Broadcaster {
+    override var listener: BroadcastListener? = null
+    var startedUrl: String? = null
+    var startedOrientation: StreamOrientation? = null
+    var retries = 0
+    var stops = 0
+    var muted: Boolean? = null
+    override fun start(rtmpUrl: String, orientation: StreamOrientation) {
+        startedUrl = rtmpUrl; startedOrientation = orientation
+    }
+    override fun retry(rtmpUrl: String) { retries++ }
+    override fun stop() { stops++ }
+    override fun setMuted(muted: Boolean) { this.muted = muted }
+    override fun switchCamera() {}
+    fun connect() = listener!!.onConnected()
+    fun disconnect() = listener!!.onDisconnected()
+}
+
+class FakeApi : StreamerApi("http://unused", OkHttpClient()) {
+    var createCalls = 0
+    var createFails = false
+    var getCalls = 0
+    var getFails = false
+    var viewers = 0
+    var status: String? = "live"   // null => 404
+    var endCalls = 0
+    var endFails = false
+    var endedWithToken: String? = null
+
+    override suspend fun createStream(name: String, title: String, orientation: StreamOrientation): CreatedStream {
+        createCalls++
+        if (createFails) throw ApiException(500, "boom")
+        return CreatedStream("id1", "tok1", "rtmp://h/live/id1?t=x", "http://h/id1/index.m3u8")
+    }
+
+    override suspend fun getStream(id: String): StreamStatus? {
+        getCalls++
+        if (getFails) throw ApiException(500, "down")
+        val s = status ?: return null
+        return StreamStatus(id, "n", "t", "portrait", s, viewers, 0, "u")
+    }
+
+    override suspend fun endStream(id: String, token: String) {
+        endCalls++
+        endedWithToken = token
+        if (endFails) throw ApiException(500, "down")
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class StreamSessionTest {
+    private class Rig(scope: TestScope) {
+        val api = FakeApi()
+        val bc = FakeBroadcaster()
+        val session = StreamSession(api, bc, scope.backgroundScope) { scope.currentTime }
+    }
+
+    private suspend fun TestScope.liveRig(): Rig {
+        val r = Rig(this)
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        r.bc.connect()
+        runCurrent()
+        return r
+    }
+
+    @Test fun goLive_connected_becomesLive() = runTest {
+        val r = Rig(this)
+        r.session.goLive("n", "t", StreamOrientation.LANDSCAPE)
+        runCurrent()
+        assertEquals(SessionState.Connecting, r.session.state.value)
+        assertEquals("rtmp://h/live/id1?t=x", r.bc.startedUrl)
+        assertEquals(StreamOrientation.LANDSCAPE, r.bc.startedOrientation)
+        advanceTimeBy(1000)
+        r.bc.connect()
+        runCurrent()
+        assertEquals(SessionState.Live(1000, 0, false), r.session.state.value)
+    }
+
+    @Test fun goLive_apiFails_endsWithCouldNotStart() = runTest {
+        val r = Rig(this)
+        r.api.createFails = true
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.COULD_NOT_START), r.session.state.value)
+        assertEquals(null, r.bc.startedUrl)
+    }
+
+    @Test fun goLive_twice_createsOneStream() = runTest {
+        val r = Rig(this)
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        assertEquals(1, r.api.createCalls)
+    }
+
+    @Test fun disconnect_becomesReconnecting_andRetriesEvery3Seconds() = runTest {
+        val r = liveRig()
+        r.bc.disconnect()
+        runCurrent()
+        assertTrue(r.session.state.value is SessionState.Reconnecting)
+        assertEquals(0, r.bc.retries)
+        advanceTimeBy(3001)
+        assertEquals(1, r.bc.retries)
+        advanceTimeBy(3000)
+        assertEquals(2, r.bc.retries)
+    }
+
+    @Test fun reconnectWithin60s_returnsToLive_keepingStartTime() = runTest {
+        val r = liveRig()
+        val start = (r.session.state.value as SessionState.Live).startedAtMillis
+        advanceTimeBy(10_000)
+        r.bc.disconnect()
+        advanceTimeBy(30_000)
+        assertTrue(r.session.state.value is SessionState.Reconnecting)
+        r.bc.connect()
+        runCurrent()
+        val s = r.session.state.value as SessionState.Live
+        assertEquals(start, s.startedAtMillis)
+        val retries = r.bc.retries
+        advanceTimeBy(20_000)
+        assertEquals(retries, r.bc.retries)
+    }
+
+    @Test fun disconnectOver60s_endsWithConnectionLost_andStopsBroadcaster() = runTest {
+        val r = liveRig()
+        r.bc.disconnect()
+        advanceTimeBy(59_000)
+        assertTrue(r.session.state.value is SessionState.Reconnecting)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.CONNECTION_LOST), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+        assertEquals(1, r.api.endCalls)
+    }
+
+    @Test fun apiSaysEnded_endsWithConnectionLost() = runTest {
+        val r = liveRig()
+        r.api.status = "ended"
+        advanceTimeBy(5_001)
+        assertEquals(SessionState.Ended(EndReason.CONNECTION_LOST), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+    }
+
+    @Test fun api404_endsWithConnectionLost() = runTest {
+        val r = liveRig()
+        r.api.status = null
+        advanceTimeBy(5_001)
+        assertEquals(SessionState.Ended(EndReason.CONNECTION_LOST), r.session.state.value)
+    }
+
+    @Test fun live_pollsViewerCountEvery5Seconds() = runTest {
+        val r = liveRig()
+        assertEquals(0, r.api.getCalls)
+        r.api.viewers = 4
+        advanceTimeBy(5_001)
+        assertEquals(1, r.api.getCalls)
+        assertEquals(4, (r.session.state.value as SessionState.Live).viewerCount)
+        r.api.viewers = 9
+        advanceTimeBy(5_000)
+        assertEquals(2, r.api.getCalls)
+        assertEquals(9, (r.session.state.value as SessionState.Live).viewerCount)
+    }
+
+    @Test fun pollFailure_keepsStreaming() = runTest {
+        val r = liveRig()
+        r.api.getFails = true
+        advanceTimeBy(16_000)
+        assertTrue(r.api.getCalls >= 3)
+        assertTrue(r.session.state.value is SessionState.Live)
+        assertEquals(0, r.bc.stops)
+    }
+
+    @Test fun endStream_stopsBroadcasterEvenIfApiCallFails() = runTest {
+        val r = liveRig()
+        r.api.endFails = true
+        r.session.endStream()
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.BY_USER), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+        assertEquals("tok1", r.api.endedWithToken)
+        val polls = r.api.getCalls
+        advanceTimeBy(20_000)
+        assertEquals(polls, r.api.getCalls)
+    }
+
+    @Test fun toggleMute_flipsAndKeepsAcrossPoll() = runTest {
+        val r = liveRig()
+        r.session.toggleMute()
+        assertEquals(true, r.bc.muted)
+        advanceTimeBy(5_001)
+        assertEquals(true, (r.session.state.value as SessionState.Live).muted)
+    }
+
+    @Test fun reset_endedToIdle() = runTest {
+        val r = liveRig()
+        r.session.endStream()
+        runCurrent()
+        r.session.reset()
+        assertEquals(SessionState.Idle, r.session.state.value)
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        assertEquals(2, r.api.createCalls)
+    }
+}

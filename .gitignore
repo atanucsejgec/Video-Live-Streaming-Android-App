@@ -1,1 +1,8 @@
 .superpowers/
+target/
+build/
+.gradle/
+.idea/
+local.properties
+deploy/.env
+*.apk

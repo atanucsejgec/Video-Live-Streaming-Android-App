@@ -1,0 +1,17 @@
+:80 {
+	@api path /v1/* /health
+	handle @api {
+		reverse_proxy api:3000
+	}
+
+	handle /hls/* {
+		@playlist path *.m3u8
+		header @playlist Cache-Control "no-store"
+		root * /srv
+		file_server
+	}
+
+	handle {
+		respond 404
+	}
+}

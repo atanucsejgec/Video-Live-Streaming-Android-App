@@ -1,0 +1,14 @@
+# Only RTMP ingest is on. FFmpeg writes the HLS, started by the hooks below.
+# Auth is the shipped internal default for now.
+rtmp: true
+rtsp: false
+hls: false
+webrtc: false
+srt: false
+moq: false
+
+paths:
+  "~^live/.+$":
+    runOnOnline: /scripts/on-online.sh
+    runOnOnlineRestart: false
+    runOnOffline: /scripts/on-offline.sh

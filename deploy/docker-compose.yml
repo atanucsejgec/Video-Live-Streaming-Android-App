@@ -1,0 +1,28 @@
+name: live-streaming
+
+services:
+  media:
+    build: ./media
+    restart: unless-stopped
+    # The hook leaves a finished background subshell behind; this reaps it.
+    init: true
+    environment:
+      LADDER: "${LADDER:-480:1200 360:700}"
+      PASSTHROUGH_KBPS: "${PASSTHROUGH_KBPS:-2500}"
+      API_INTERNAL_URL: "${API_INTERNAL_URL:-http://api:3000}"
+    ports:
+      - "${RTMP_PORT:-1935}:1935"
+    volumes:
+      - hls:/hls
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - hls:/srv/hls:ro
+
+volumes:
+  hls:

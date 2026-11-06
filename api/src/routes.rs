@@ -133,6 +133,7 @@ async fn health() -> Json<Value> {
 
 pub fn build_router(state: AppState) -> Router {
     Router::new()
+        .merge(crate::media_hooks::router())
         .route("/health", get(health))
         .route("/v1/streams", post(create).get(list))
         .route("/v1/streams/{id}", get(detail))

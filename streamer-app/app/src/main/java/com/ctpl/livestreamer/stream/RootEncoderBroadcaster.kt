@@ -7,11 +7,14 @@ import android.view.SurfaceHolder
 import android.view.SurfaceView
 import com.ctpl.livestreamer.api.StreamOrientation
 import com.pedro.common.ConnectChecker
+import com.pedro.common.onMainThreadHandler
 import com.pedro.encoder.input.sources.audio.MicrophoneSource
 import com.pedro.encoder.input.sources.video.Camera2Source
+import com.pedro.encoder.input.video.CameraCallbacks
 import com.pedro.encoder.input.video.CameraHelper
 import com.pedro.library.generic.GenericStream
 import com.pedro.library.util.BitrateAdapter
+import kotlinx.coroutines.CoroutineScope
 
 /**
  * [Broadcaster] on RootEncoder's GenericStream: Camera2 and microphone over RTMP.
@@ -19,7 +22,10 @@ import com.pedro.library.util.BitrateAdapter
  * Camera and encoders are tied to the stream and the preview surface, not to any
  * screen: they keep running while streaming with no preview attached.
  */
-class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
+class RootEncoderBroadcaster(
+    private val context: Context,
+    scope: CoroutineScope,
+) : Broadcaster {
     private companion object {
         const val TAG = "RootEncoderBroadcaster"
         const val ROTATION_LANDSCAPE = 0
@@ -27,6 +33,9 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
 
         /** Longer than RtmpClient needs to report failure: its socket timeout is 5 s per step. */
         const val ATTEMPT_TIMEOUT_MS = 15_000L
+
+        /** Only draws when the camera has sent no frame for a tick, as ScreenService does. */
+        const val FROZEN_FRAME_FPS = 15
     }
 
     override var listener: BroadcastListener? = null
@@ -34,6 +43,7 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
     private var previewHolder: SurfaceHolder? = null
     private var videoPrepared = false
     private var attemptStartedAt: Long? = null
+    private var hasConnected = false
 
     private val connectChecker: ConnectChecker = object : ConnectChecker {
         override fun onConnectionStarted(url: String) {
@@ -42,6 +52,7 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
 
         override fun onConnectionSuccess() {
             attemptStartedAt = null
+            hasConnected = true
             listener?.onConnected()
         }
 
@@ -76,6 +87,31 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
         // StreamSession decides when to give up. RtmpClient.reConnect uses up this budget and
         // only a full disconnect restores it, so a smaller number would run out on a long stream.
         getStreamClient().setReTries(Int.MAX_VALUE)
+        // With the camera gone, frozen frames keep video keyframes coming. The server cuts its HLS
+        // segments on those, so without them viewers would lose the sound too. Set before the GL
+        // thread starts, because ForceRenderer reads it only then.
+        getGlInterface().setForceRender(true, FROZEN_FRAME_FPS)
+    }
+
+    private val cameraRecovery: CameraRecovery = CameraRecovery(
+        scope,
+        reopen = ::reopenCamera,
+        onGaveUp = { listener?.onCameraLost() },
+    )
+
+    /** Camera2ApiManager calls these on its own thread or inside the call that opens the camera. */
+    private val cameraCallbacks = object : CameraCallbacks {
+        override fun onCameraChanged(facing: CameraHelper.Facing) {}
+
+        override fun onCameraOpened() = onMainThreadHandler { cameraRecovery.recovered() }
+
+        override fun onCameraError(error: String) = onMainThreadHandler { onCameraFailed(error) }
+
+        override fun onCameraDisconnected() = onMainThreadHandler { onCameraFailed("Camera disconnected") }
+    }
+
+    init {
+        camera?.setCameraCallback(cameraCallbacks)
     }
 
     private val bitrateAdapter: BitrateAdapter = BitrateAdapter { total ->
@@ -93,11 +129,27 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
     }
 
     /**
-     * Throws if capture can't start. Preparing again on every start also restores the full
-     * bitrate, because the encoder otherwise keeps the last lowered value between streams.
-     * prepareVideo rejects a running preview, so a visible preview restarts here.
+     * Throws if capture can't be set up or the camera can't be asked to open. The camera's answer
+     * can arrive after this returns, so a failed open is reported through
+     * [BroadcastListener.onCameraLost] instead.
      */
     override fun start(rtmpUrl: String, orientation: StreamOrientation) {
+        try {
+            startCapture(rtmpUrl, orientation)
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start the stream", e)
+            throw e
+        }
+    }
+
+    /**
+     * Preparing again on every start also restores the full bitrate, because the encoder
+     * otherwise keeps the last lowered value between streams. prepareVideo rejects a running
+     * preview, so a visible preview restarts here.
+     */
+    private fun startCapture(rtmpUrl: String, orientation: StreamOrientation) {
+        hasConnected = false
+        cameraRecovery.cancel()
         stopPreview()
         stream.getGlInterface().autoHandleOrientation = false
         prepareVideo(
@@ -136,6 +188,8 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
 
     override fun stop() {
         attemptStartedAt = null
+        hasConnected = false
+        cameraRecovery.cancel()
         try {
             if (stream.isStreaming && !stream.stopStream()) videoPrepared = false
         } catch (e: RuntimeException) {
@@ -153,7 +207,7 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
 
     override fun switchCamera() {
         try {
-            (stream.videoSource as? Camera2Source)?.switchCamera()
+            camera?.switchCamera()
         } catch (e: RuntimeException) {
             Log.e(TAG, "Could not switch camera", e)
         }
@@ -176,10 +230,37 @@ class RootEncoderBroadcaster(private val context: Context) : Broadcaster {
         previewHolder?.removeCallback(previewCallback)
         previewHolder = null
         listener = null
+        cameraRecovery.cancel()
+        camera?.setCameraCallback(null)
         try {
             stream.release()
         } catch (e: RuntimeException) {
             Log.e(TAG, "Could not release the stream cleanly", e)
+        }
+    }
+
+    private val camera: Camera2Source?
+        get() = stream.videoSource as? Camera2Source
+
+    /** Before the first connection this is a failed start. After it, sound keeps going while we retry. */
+    private fun onCameraFailed(reason: String) {
+        Log.w(TAG, "Camera failed: $reason")
+        if (!stream.isStreaming) return
+        if (hasConnected) cameraRecovery.lost() else listener?.onCameraLost()
+    }
+
+    /**
+     * Closes and opens the camera the way Camera2Source.switchCamera does. Not Camera2Source.restart:
+     * after a failed open it sees isRunning with no device, does nothing and still returns true.
+     */
+    private fun reopenCamera() {
+        val source = camera ?: return
+        val texture = source.surfaceTexture ?: return
+        try {
+            source.stop()
+            source.start(texture)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Could not reopen the camera", e)
         }
     }
 

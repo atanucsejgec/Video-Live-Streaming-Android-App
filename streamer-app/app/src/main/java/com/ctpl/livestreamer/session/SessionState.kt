@@ -8,4 +8,4 @@ sealed interface SessionState {
     data class Ended(val reason: EndReason) : SessionState
 }
 
-enum class EndReason { BY_USER, CONNECTION_LOST, COULD_NOT_START }
+enum class EndReason { BY_USER, CONNECTION_LOST, COULD_NOT_START, CAMERA_LOST }

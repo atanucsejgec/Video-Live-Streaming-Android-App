@@ -5,6 +5,9 @@ import com.ctpl.livestreamer.api.StreamOrientation
 interface BroadcastListener {
     fun onConnected()
     fun onDisconnected()
+
+    /** The camera failed and is not coming back, so this broadcast can't continue. */
+    fun onCameraLost()
 }
 
 interface Broadcaster {

@@ -42,6 +42,7 @@ class FakeBroadcaster : Broadcaster {
     override fun switchCamera() {}
     fun connect() = listener!!.onConnected()
     fun disconnect() = listener!!.onDisconnected()
+    fun cameraLost() = listener!!.onCameraLost()
 }
 
 class FakeApi : StreamerApi("http://unused", OkHttpClient()) {
@@ -281,5 +282,49 @@ class StreamSessionTest {
     @Test fun awaitEndCall_withoutFinalCall_returnsImmediately() = runTest {
         val r = Rig(this)
         r.session.awaitEndCall()
+    }
+
+    @Test fun cameraLost_whileConnecting_endsWithCouldNotStart() = runTest {
+        val r = Rig(this)
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        r.bc.cameraLost()
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.COULD_NOT_START), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+        assertEquals("tok1", r.api.endedWithToken)
+    }
+
+    @Test fun cameraLost_whileLive_endsWithCameraLost_andStopsBroadcaster() = runTest {
+        val r = liveRig()
+        r.bc.cameraLost()
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.CAMERA_LOST), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+        assertEquals("tok1", r.api.endedWithToken)
+    }
+
+    @Test fun cameraLost_whileReconnecting_endsWithCameraLost_andStopsRetrying() = runTest {
+        val r = liveRig()
+        r.bc.disconnect()
+        runCurrent()
+        r.bc.cameraLost()
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.CAMERA_LOST), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+        val retries = r.bc.retries
+        advanceTimeBy(10_000)
+        assertEquals(retries, r.bc.retries)
+    }
+
+    @Test fun cameraLost_afterSessionEnded_isIgnored() = runTest {
+        val r = liveRig()
+        val lateListener = r.bc.listener!!
+        r.session.endStream()
+        runCurrent()
+        lateListener.onCameraLost()
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.BY_USER), r.session.state.value)
+        assertEquals(1, r.bc.stops)
     }
 }

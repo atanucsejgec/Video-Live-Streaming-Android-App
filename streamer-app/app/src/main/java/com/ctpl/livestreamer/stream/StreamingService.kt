@@ -67,7 +67,7 @@ class StreamingService : Service() {
      */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    private val broadcaster by lazy(LazyThreadSafetyMode.NONE) { RootEncoderBroadcaster(this) }
+    private val broadcaster by lazy(LazyThreadSafetyMode.NONE) { RootEncoderBroadcaster(this, scope) }
 
     val session: StreamSession by lazy(LazyThreadSafetyMode.NONE) {
         StreamSession(

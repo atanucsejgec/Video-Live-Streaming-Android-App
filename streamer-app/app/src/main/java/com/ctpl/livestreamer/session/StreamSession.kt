@@ -46,6 +46,7 @@ class StreamSession(
     private val listener = object : BroadcastListener {
         override fun onConnected() { scope.launch { handleConnected() } }
         override fun onDisconnected() { scope.launch { handleDisconnected() } }
+        override fun onCameraLost() { scope.launch { handleCameraLost() } }
     }
 
     fun goLive(name: String, title: String, orientation: StreamOrientation) {
@@ -152,6 +153,10 @@ class StreamSession(
                 broadcaster.retry(url)
             }
         }
+    }
+
+    private fun handleCameraLost() {
+        giveUp(if (startedAt != null) EndReason.CAMERA_LOST else EndReason.COULD_NOT_START)
     }
 
     private suspend fun pollLoop() {

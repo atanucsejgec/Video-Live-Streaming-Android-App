@@ -41,6 +41,7 @@ class StreamSession(
     private var startJob: Job? = null
     private var pollJob: Job? = null
     private var reconnectJob: Job? = null
+    private var endCallJob: Job? = null
 
     private val listener = object : BroadcastListener {
         override fun onConnected() { scope.launch { handleConnected() } }
@@ -64,8 +65,24 @@ class StreamSession(
             }
             stream = created
             broadcaster.listener = listener
-            broadcaster.start(created.rtmpUrl, orientation)
+            try {
+                broadcaster.start(created.rtmpUrl, orientation)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                giveUp(EndReason.COULD_NOT_START)
+            }
         }
+    }
+
+    /** The platform refused the start before any stream existed, for example a missing permission. */
+    fun failToStart() {
+        if (_state.value == SessionState.Idle) _state.value = SessionState.Ended(EndReason.COULD_NOT_START)
+    }
+
+    /** Suspends until the final end call to the server, if one was made, has finished. */
+    suspend fun awaitEndCall() {
+        endCallJob?.join()
     }
 
     fun endStream() {
@@ -75,9 +92,7 @@ class StreamSession(
         broadcaster.stop()
         broadcaster.listener = null
         _state.value = SessionState.Ended(EndReason.BY_USER)
-        if (created != null) {
-            scope.launch { runCatching { api.endStream(created.id, created.manageToken) } }
-        }
+        if (created != null) sendEndCall(created)
     }
 
     fun toggleMute() {
@@ -169,8 +184,10 @@ class StreamSession(
         broadcaster.stop()
         broadcaster.listener = null
         _state.value = SessionState.Ended(reason)
-        if (notifyServer && created != null) {
-            scope.launch { runCatching { api.endStream(created.id, created.manageToken) } }
-        }
+        if (notifyServer && created != null) sendEndCall(created)
+    }
+
+    private fun sendEndCall(created: CreatedStream) {
+        endCallJob = scope.launch { runCatching { api.endStream(created.id, created.manageToken) } }
     }
 }

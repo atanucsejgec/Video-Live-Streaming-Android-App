@@ -11,6 +11,8 @@ import com.ctpl.livestreamer.session.StreamSession
 import com.ctpl.livestreamer.stream.BroadcastListener
 import com.ctpl.livestreamer.stream.Broadcaster
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -18,6 +20,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -28,7 +31,9 @@ class FakeBroadcaster : Broadcaster {
     var retries = 0
     var stops = 0
     var muted: Boolean? = null
+    var startFails = false
     override fun start(rtmpUrl: String, orientation: StreamOrientation) {
+        if (startFails) throw IllegalStateException("no camera")
         startedUrl = rtmpUrl; startedOrientation = orientation
     }
     override fun retry(rtmpUrl: String) { retries++ }
@@ -49,6 +54,7 @@ class FakeApi : StreamerApi("http://unused", OkHttpClient()) {
     var endCalls = 0
     var endFails = false
     var endedWithToken: String? = null
+    var endDelayMillis = 0L
 
     override suspend fun createStream(name: String, title: String, orientation: StreamOrientation): CreatedStream {
         createCalls++
@@ -64,6 +70,7 @@ class FakeApi : StreamerApi("http://unused", OkHttpClient()) {
     }
 
     override suspend fun endStream(id: String, token: String) {
+        delay(endDelayMillis)
         endCalls++
         endedWithToken = token
         if (endFails) throw ApiException(500, "down")
@@ -226,5 +233,53 @@ class StreamSessionTest {
         r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
         runCurrent()
         assertEquals(2, r.api.createCalls)
+    }
+
+    @Test fun failToStart_fromIdle_endsWithCouldNotStart_withoutCreatingStream() = runTest {
+        val r = Rig(this)
+        r.session.failToStart()
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.COULD_NOT_START), r.session.state.value)
+        assertEquals(0, r.api.createCalls)
+        r.session.reset()
+        assertEquals(SessionState.Idle, r.session.state.value)
+    }
+
+    @Test fun failToStart_whileRunning_isIgnored() = runTest {
+        val r = liveRig()
+        val before = r.session.state.value
+        r.session.failToStart()
+        assertEquals(before, r.session.state.value)
+    }
+
+    @Test fun broadcasterStartThrows_endsWithCouldNotStart_andClosesServerStream() = runTest {
+        val r = Rig(this)
+        r.bc.startFails = true
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        runCurrent()
+        assertEquals(SessionState.Ended(EndReason.COULD_NOT_START), r.session.state.value)
+        assertEquals(1, r.bc.stops)
+        assertEquals("tok1", r.api.endedWithToken)
+    }
+
+    @Test fun awaitEndCall_returnsOnlyAfterFinalCallFinished() = runTest {
+        val r = liveRig()
+        r.api.endDelayMillis = 2_000
+        r.session.endStream()
+        var finished = false
+        val waiter = launch { r.session.awaitEndCall(); finished = true }
+        advanceTimeBy(1_000)
+        assertFalse(finished)
+        assertEquals(0, r.api.endCalls)
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertTrue(finished)
+        assertEquals(1, r.api.endCalls)
+        waiter.join()
+    }
+
+    @Test fun awaitEndCall_withoutFinalCall_returnsImmediately() = runTest {
+        val r = Rig(this)
+        r.session.awaitEndCall()
     }
 }

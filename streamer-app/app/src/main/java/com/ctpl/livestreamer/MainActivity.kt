@@ -66,6 +66,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // The screen stays awake whenever the app is open, so it can't time out on Get Ready.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         readIntent(intent)
         // Bound for the whole life of the activity and, with configChanges, across rotation.
         // An unbind and rebind would let the service stop and lose an Ended state unread.
@@ -152,11 +154,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val running = state is SessionState.Connecting || state is SessionState.Live || state is SessionState.Reconnecting
-        // Keep the screen on and the shape fixed for as long as the stream runs.
-        DisposableEffect(running) {
-            if (running) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-        }
+        // The shape stays fixed for as long as the stream runs.
         LaunchedEffect(running, svc) {
             if (running) lockOrientation(svc?.streamOrientation) else lockOrientation(null)
         }

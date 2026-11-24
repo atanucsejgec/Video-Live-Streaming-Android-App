@@ -51,7 +51,11 @@ class StreamingService : Service() {
         private const val REQUEST_CONFIRM_END = 1
         private const val CONNECTING_TEXT = "Connecting…"
 
-        /** Longer than OkHttp's default 10 s timeouts for connecting and reading. */
+        /**
+         * How long the service stays for the final end call and its retries. Longer than OkHttp's
+         * default 10 s timeouts for connecting and reading, so a slow first try can still be
+         * followed by another. Tries still running after this are cancelled with [scope].
+         */
         private const val END_CALL_TIMEOUT_MS = 25_000L
     }
 

@@ -1,5 +1,6 @@
 package com.ctpl.livestreamer.session
 
+import com.ctpl.livestreamer.api.ApiException
 import com.ctpl.livestreamer.api.CreatedStream
 import com.ctpl.livestreamer.api.StreamOrientation
 import com.ctpl.livestreamer.api.StreamerApi
@@ -30,6 +31,10 @@ class StreamSession(
         const val POLL_INTERVAL_MS = 5_000L
         const val RETRY_INTERVAL_MS = 3_000L
         const val GRACE_PERIOD_MS = 60_000L
+
+        /** How often the final end call is tried before leaving it to the server's own timeout. */
+        const val END_CALL_ATTEMPTS = 3
+        const val END_CALL_RETRY_MS = 2_000L
     }
 
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
@@ -171,7 +176,27 @@ class StreamSession(
         if (notifyServer && created != null) sendEndCall(created)
     }
 
+    /**
+     * Tells the server the stream is over, so viewers see it end at once instead of a
+     * reconnecting notice until the server's grace period runs out. Tried again on a network
+     * or server error, because the reason for ending is often a network that is just coming back.
+     */
     private fun sendEndCall(created: CreatedStream) {
-        endCallJob = scope.launch { runCatching { api.endStream(created.id, created.manageToken) } }
+        endCallJob = scope.launch {
+            repeat(END_CALL_ATTEMPTS) { attempt ->
+                if (attempt > 0) delay(END_CALL_RETRY_MS)
+                try {
+                    api.endStream(created.id, created.manageToken)
+                    return@launch
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiException) {
+                    // Refused: the stream is already gone or the token is wrong. Asking again can't help.
+                    if (e.status in 400..499) return@launch
+                } catch (e: Exception) {
+                    // Try again.
+                }
+            }
+        }
     }
 }

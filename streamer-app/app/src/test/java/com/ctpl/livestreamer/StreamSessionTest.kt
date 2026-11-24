@@ -23,6 +23,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class FakeBroadcaster : Broadcaster {
     override var listener: BroadcastListener? = null
@@ -53,14 +54,20 @@ class FakeApi : StreamerApi("http://unused", OkHttpClient()) {
     var viewers = 0
     var status: String? = "live"   // null => 404
     var endCalls = 0
+    /** Every end call fails. */
     var endFails = false
+    /** The first N end calls fail. */
+    var endFailTimes = 0
+    var endFailure: Exception = ApiException(500, "down")
+    val endedIds = mutableListOf<String>()
     var endedWithToken: String? = null
     var endDelayMillis = 0L
 
     override suspend fun createStream(name: String, title: String, orientation: StreamOrientation): CreatedStream {
         createCalls++
         if (createFails) throw ApiException(500, "boom")
-        return CreatedStream("id1", "tok1", "rtmp://h/live/id1?t=x", "http://h/id1/index.m3u8")
+        val n = createCalls
+        return CreatedStream("id$n", "tok$n", "rtmp://h/live/id$n?t=x", "http://h/id$n/index.m3u8")
     }
 
     override suspend fun getStream(id: String): StreamStatus? {
@@ -73,8 +80,9 @@ class FakeApi : StreamerApi("http://unused", OkHttpClient()) {
     override suspend fun endStream(id: String, token: String) {
         delay(endDelayMillis)
         endCalls++
+        endedIds += id
         endedWithToken = token
-        if (endFails) throw ApiException(500, "down")
+        if (endFails || endCalls <= endFailTimes) throw endFailure
     }
 }
 
@@ -277,6 +285,71 @@ class StreamSessionTest {
         assertTrue(finished)
         assertEquals(1, r.api.endCalls)
         waiter.join()
+    }
+
+    @Test fun endCall_failsOnce_isSentAgainAfter2Seconds() = runTest {
+        val r = liveRig()
+        r.api.endFailTimes = 1
+        r.session.endStream()
+        runCurrent()
+        assertEquals(1, r.api.endCalls)
+        advanceTimeBy(1_999)
+        assertEquals(1, r.api.endCalls)
+        advanceTimeBy(2)
+        assertEquals(2, r.api.endCalls)
+        advanceTimeBy(60_000)
+        assertEquals(2, r.api.endCalls)
+    }
+
+    @Test fun endCall_keepsFailing_stopsAfter3Tries() = runTest {
+        val r = liveRig()
+        r.api.endFails = true
+        r.session.endStream()
+        advanceTimeBy(60_000)
+        assertEquals(3, r.api.endCalls)
+    }
+
+    @Test fun endCall_noNetwork_isRetried() = runTest {
+        val r = liveRig()
+        r.api.endFails = true
+        r.api.endFailure = IOException("offline")
+        r.session.endStream()
+        advanceTimeBy(60_000)
+        assertEquals(3, r.api.endCalls)
+    }
+
+    @Test fun endCall_refused_isNotRetried() = runTest {
+        val r = liveRig()
+        r.api.endFails = true
+        r.api.endFailure = ApiException(403, "no")
+        r.session.endStream()
+        advanceTimeBy(60_000)
+        assertEquals(1, r.api.endCalls)
+    }
+
+    @Test fun awaitEndCall_waitsThroughRetries() = runTest {
+        val r = liveRig()
+        r.api.endFailTimes = 1
+        r.session.endStream()
+        var finished = false
+        val waiter = launch { r.session.awaitEndCall(); finished = true }
+        runCurrent()
+        assertFalse(finished)
+        advanceTimeBy(2_001)
+        assertTrue(finished)
+        waiter.join()
+    }
+
+    @Test fun endCall_stillRetrying_whenNextStreamStarts_goesToOldStream() = runTest {
+        val r = liveRig()
+        r.api.endFailTimes = 1
+        r.session.endStream()
+        runCurrent()
+        r.session.reset()
+        r.session.goLive("n", "t", StreamOrientation.PORTRAIT)
+        advanceTimeBy(2_001)
+        assertEquals(listOf("id1", "id1"), r.api.endedIds)
+        assertEquals(SessionState.Connecting, r.session.state.value)
     }
 
     @Test fun awaitEndCall_withoutFinalCall_returnsImmediately() = runTest {

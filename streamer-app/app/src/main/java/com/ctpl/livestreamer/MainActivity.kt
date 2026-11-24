@@ -36,6 +36,7 @@ import com.ctpl.livestreamer.api.StreamOrientation
 import com.ctpl.livestreamer.data.Prefs
 import com.ctpl.livestreamer.session.EndReason
 import com.ctpl.livestreamer.session.SessionState
+import com.ctpl.livestreamer.session.isRunning
 import com.ctpl.livestreamer.stream.StreamingService
 import com.ctpl.livestreamer.ui.EndedDialog
 import com.ctpl.livestreamer.ui.GetReadyScreen
@@ -153,7 +154,7 @@ class MainActivity : ComponentActivity() {
             if (missing.isNotEmpty()) launcher.launch(missing.toTypedArray())
         }
 
-        val running = state is SessionState.Connecting || state is SessionState.Live || state is SessionState.Reconnecting
+        val running = state.isRunning
         // The shape stays fixed for as long as the stream runs.
         LaunchedEffect(running, svc) {
             if (running) lockOrientation(svc?.streamOrientation) else lockOrientation(null)
@@ -183,8 +184,7 @@ class MainActivity : ComponentActivity() {
                     onOpenSettings = ::openAppSettings,
                     onOpenBatterySettings = ::openBatterySettings,
                 )
-                is SessionState.Live -> LiveContent(svc, s.startedAtMillis, s.viewerCount, s.muted, false)
-                is SessionState.Reconnecting -> LiveContent(svc, s.startedAtMillis, s.viewerCount, s.muted, true)
+                is SessionState.OnAir -> LiveContent(svc, s)
             }
             (state as? SessionState.Ended)?.takeIf { it.reason != EndReason.BY_USER }?.let {
                 EndedDialog(it.reason) { svc?.session?.reset() }
@@ -193,12 +193,12 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun LiveContent(svc: StreamingService?, startedAt: Long, viewers: Int, muted: Boolean, reconnecting: Boolean) {
+    private fun LiveContent(svc: StreamingService?, state: SessionState.OnAir) {
         LiveScreen(
-            startedAtMillis = startedAt,
-            viewerCount = viewers,
-            muted = muted,
-            reconnecting = reconnecting,
+            startedAtMillis = state.startedAtMillis,
+            viewerCount = state.viewerCount,
+            muted = state.muted,
+            reconnecting = state is SessionState.Reconnecting,
             confirmingEnd = confirmEnd,
             onFlip = { svc?.switchCamera() },
             onToggleMute = { svc?.session?.toggleMute() },

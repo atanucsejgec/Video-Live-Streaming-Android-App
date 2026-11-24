@@ -71,7 +71,7 @@ class StreamSession(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                giveUp(EndReason.COULD_NOT_START)
+                end(EndReason.COULD_NOT_START)
             }
         }
     }
@@ -86,48 +86,29 @@ class StreamSession(
         endCallJob?.join()
     }
 
-    fun endStream() {
-        if (!running(_state.value)) return
-        val created = stream
-        cancelJobs()
-        broadcaster.stop()
-        broadcaster.listener = null
-        _state.value = SessionState.Ended(EndReason.BY_USER)
-        if (created != null) sendEndCall(created)
-    }
+    fun endStream() = end(EndReason.BY_USER)
 
     fun toggleMute() {
-        val current = _state.value
-        if (current !is SessionState.Live && current !is SessionState.Reconnecting) return
+        val current = _state.value as? SessionState.OnAir ?: return
         muted = !muted
         broadcaster.setMuted(muted)
-        _state.value = when (current) {
-            is SessionState.Live -> current.copy(muted = muted)
-            is SessionState.Reconnecting -> current.copy(muted = muted)
-        }
+        _state.value = current.withMuted(muted)
     }
 
     fun reset() {
         if (_state.value is SessionState.Ended) _state.value = SessionState.Idle
     }
 
-    private fun running(s: SessionState) =
-        s is SessionState.Connecting || s is SessionState.Live || s is SessionState.Reconnecting
-
     private fun cancelJobs() {
         startJob?.cancel(); pollJob?.cancel(); reconnectJob?.cancel()
         startJob = null; pollJob = null; reconnectJob = null
     }
 
-    private fun viewers(s: SessionState) = when (s) {
-        is SessionState.Live -> s.viewerCount
-        is SessionState.Reconnecting -> s.viewerCount
-        else -> 0
-    }
+    private fun viewers(s: SessionState) = (s as? SessionState.OnAir)?.viewerCount ?: 0
 
     private fun handleConnected() {
         val current = _state.value
-        if (!running(current)) return
+        if (!current.isRunning) return
         reconnectJob?.cancel()
         reconnectJob = null
         val start = startedAt ?: clock().also { startedAt = it }
@@ -137,7 +118,7 @@ class StreamSession(
 
     private fun handleDisconnected() {
         val current = _state.value
-        if (!running(current) || reconnectJob != null) return
+        if (!current.isRunning || reconnectJob != null) return
         val start = startedAt
         if (start != null) _state.value = SessionState.Reconnecting(start, viewers(current), muted)
         val url = stream?.rtmpUrl ?: return
@@ -147,7 +128,7 @@ class StreamSession(
                 delay(RETRY_INTERVAL_MS)
                 waited += RETRY_INTERVAL_MS
                 if (waited >= GRACE_PERIOD_MS) {
-                    giveUp(if (startedAt != null) EndReason.CONNECTION_LOST else EndReason.COULD_NOT_START)
+                    end(if (startedAt != null) EndReason.CONNECTION_LOST else EndReason.COULD_NOT_START)
                     return@launch
                 }
                 broadcaster.retry(url)
@@ -156,7 +137,7 @@ class StreamSession(
     }
 
     private fun handleCameraLost() {
-        giveUp(if (startedAt != null) EndReason.CAMERA_LOST else EndReason.COULD_NOT_START)
+        end(if (startedAt != null) EndReason.CAMERA_LOST else EndReason.COULD_NOT_START)
     }
 
     private suspend fun pollLoop() {
@@ -171,19 +152,17 @@ class StreamSession(
                 continue // API outage must not interrupt video
             }
             if (status == null || status.status == "ended") return serverEnded()
-            val count = status.viewerCount
-            _state.value = when (val s = _state.value) {
-                is SessionState.Live -> s.copy(viewerCount = count)
-                is SessionState.Reconnecting -> s.copy(viewerCount = count)
-                else -> return
-            }
+            val current = _state.value as? SessionState.OnAir ?: return
+            _state.value = current.withViewerCount(status.viewerCount)
         }
     }
 
-    private fun serverEnded() = giveUp(EndReason.CONNECTION_LOST, notifyServer = false)
+    /** The server already knows, so there is nothing to tell it. */
+    private fun serverEnded() = end(EndReason.CONNECTION_LOST, notifyServer = false)
 
-    private fun giveUp(reason: EndReason, notifyServer: Boolean = true) {
-        if (!running(_state.value)) return
+    /** The one way out of a running session, whoever asked for it. Does nothing once ended. */
+    private fun end(reason: EndReason, notifyServer: Boolean = true) {
+        if (!_state.value.isRunning) return
         val created = stream
         cancelJobs()
         broadcaster.stop()

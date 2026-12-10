@@ -16,7 +16,7 @@
 - No change under `api/` or `deploy/`.
 - No change to what the user sees when nothing fails.
 - RAM on the machine stays under 95%: run `free -m` before each Gradle run, run one Gradle build at a time, and run `./gradlew --stop` before switching between `streamer-app` and `viewer-app`. Never stop other processes or containers to free memory.
-- Commits go on `phase-1`, one per task, each ending with the `Co-Authored-By` line.
+- Commits go on `phase-1`, one per task.
 - Test commands run from the app directory: `./gradlew :app:testDebugUnitTest`. Build check: `./gradlew :app:assembleDebug`.
 
 ## Review Focus

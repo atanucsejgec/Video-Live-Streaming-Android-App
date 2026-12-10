@@ -11,9 +11,7 @@ Run all commands from this `deploy` folder.
 
 - A VPS with Docker and the Docker Compose plugin (`docker compose version` works).
 - `git`.
-- A private GitHub repository holding this code. Keep it private, because the
-  project is not meant to be public. Use a deploy key or a personal access token
-  to clone it.
+- This repository, or your own copy of it.
 
 ## 1. Check the ports are free
 
@@ -42,7 +40,7 @@ No other port needs to be open.
 ## 3. Get the code
 
 ```
-git clone <your private repository address> live-streaming
+git clone https://github.com/atanucsejgec/Video-Live-Streaming-Android-App.git live-streaming
 cd live-streaming/deploy
 ```
 

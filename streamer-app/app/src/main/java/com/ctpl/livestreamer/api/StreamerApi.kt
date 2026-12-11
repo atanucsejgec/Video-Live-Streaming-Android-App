@@ -1,15 +1,18 @@
 package com.ctpl.livestreamer.api
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resumeWithException
 
 enum class StreamOrientation(val wire: String) {
     PORTRAIT("portrait"),
@@ -87,8 +90,19 @@ open class StreamerApi(baseUrl: String, private val client: OkHttpClient) {
     }
 
     private suspend fun <T> call(request: Request, handle: (Response) -> T): T =
-        withContext(Dispatchers.IO) {
-            client.newCall(request).execute().use(handle)
+        suspendCancellableCoroutine { continuation ->
+            val call = client.newCall(request)
+            // A blocking execute() would keep a cancelled caller waiting for the server's reply.
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resumeWith(runCatching { response.use(handle) })
+                }
+            })
         }
 
     private fun failure(response: Response): ApiException {

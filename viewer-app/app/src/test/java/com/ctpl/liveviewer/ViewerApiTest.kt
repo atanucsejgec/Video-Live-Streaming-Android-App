@@ -1,7 +1,11 @@
 package com.ctpl.liveviewer
 
 import com.ctpl.liveviewer.api.ViewerApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -13,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class ViewerApiTest {
     private lateinit var server: MockWebServer
@@ -70,5 +75,12 @@ class ViewerApiTest {
     @Test fun heartbeat_404_isNull() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404))
         assertNull(api.heartbeat("x", "v1"))
+    }
+
+    @Test fun cancelledRequest_releasesTheCallerAtOnce() = runBlocking {
+        server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBody("{}"))
+        val job = launch(Dispatchers.Default) { api.getStream("x") }
+        server.takeRequest()
+        withTimeout(1_000) { job.cancelAndJoin() }
     }
 }

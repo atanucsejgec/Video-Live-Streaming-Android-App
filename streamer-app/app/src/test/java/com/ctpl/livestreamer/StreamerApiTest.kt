@@ -3,7 +3,11 @@ package com.ctpl.livestreamer
 import com.ctpl.livestreamer.api.ApiException
 import com.ctpl.livestreamer.api.StreamOrientation
 import com.ctpl.livestreamer.api.StreamerApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -17,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.TimeUnit
 
 class StreamerApiTest {
     private lateinit var server: MockWebServer
@@ -74,6 +79,13 @@ class StreamerApiTest {
     @Test fun getStream_404_returnsNull() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404))
         assertNull(api.getStream("nope"))
+    }
+
+    @Test fun cancelledRequest_releasesTheCallerAtOnce() = runBlocking {
+        server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBody("{}"))
+        val job = launch(Dispatchers.Default) { api.getStream("abc") }
+        server.takeRequest()
+        withTimeout(1_000) { job.cancelAndJoin() }
     }
 
     @Test fun endStream_sendsBearerToken() = runBlocking {
